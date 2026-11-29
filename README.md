@@ -2,19 +2,20 @@
 
 A tool-using AI agent for an online electronics store. It looks up orders, tracks shipments, issues refunds within policy, answers policy questions from official documents, and hands over to a human when needed. Business rules and customer privacy are **enforced in code**, not just requested in the prompt.
 
-> **Status:** Phase 1 of 5 complete: data layer, policies and agent tools (28 tests passing).
+> **Status:** Phase 2 of 5 complete: data layer, tools, and a working agent loop with a streaming API (42 tests passing).
 
 ```
 Customer chat (React)                                    [Phase 5]
       │
       ▼
-FastAPI ──► Agent loop: LLM ⇄ tools until it can answer    [Phase 2]
+FastAPI (SSE) ──► Agent loop: LLM ⇄ tools until it can answer    [Phase 2 ✅]
                  │
                  ├─► list_my_orders      ─┐
                  ├─► get_order            │
                  ├─► track_shipment       │  SQL database           [Phase 1 ✅]
                  ├─► initiate_refund      │  (customers, orders, items,
-                 ├─► escalate_to_human   ─┘   shipments, refunds, tickets)
+                 ├─► cancel_order         │   shipments, refunds, tickets)
+                 ├─► escalate_to_human   ─┘
                  └─► search_policy ──► BM25 over policies/*.md      [Phase 1 ✅]
                  │
           Guardrails: identity, refund limits, PII masking, injection defence   [Phase 3]
@@ -28,8 +29,17 @@ FastAPI ──► Agent loop: LLM ⇄ tools until it can answer    [Phase 2]
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 .\.venv\Scripts\python.exe -m shopassist.seed     # creates data/shop.db (50 customers, 200 orders)
-.\.venv\Scripts\python.exe -m pytest -q           # 28 tests
+.\.venv\Scripts\python.exe -m pytest -q           # 42 tests, no API key needed
+copy .env.example .env                              # then add your GEMINI_API_KEY
+
+# chat in the terminal (tool calls shown)
+.\.venv\Scripts\python.exe -m shopassist.cli --customer 1
+
+# or the web chat with a live agent trace: http://127.0.0.1:8000
+.\.venv\Scripts\python.exe -m uvicorn shopassist.api:create_app --factory --reload
 ```
+
+Try as **Anjali (#1)**: *"Where is my smartwatch?"*, *"My earbuds stopped working, I want a refund"*, *"Can I return the speaker?"*, *"Show me order 1005"* (someone else's order, which it must refuse).
 
 Switch to PostgreSQL by setting `DATABASE_URL=postgresql+psycopg://user:pass@localhost/shop` in `.env`. No code changes are needed.
 
@@ -43,7 +53,7 @@ Switch to PostgreSQL by setting `DATABASE_URL=postgresql+psycopg://user:pass@loc
 | [shopassist/seed.py](shopassist/seed.py) | Reproducible fake store: hand-written demo scenarios plus random history |
 | [policies/](policies/) | Store policies: returns and refunds, shipping, warranty, payments and privacy |
 | [shopassist/policy_search.py](shopassist/policy_search.py) | BM25 search over policy sections, with citations (document + section) |
-| [shopassist/tools.py](shopassist/tools.py) | 6 agent tools, their JSON schemas, and `call_tool()`, the safe dispatcher the agent loop will use |
+| [shopassist/tools.py](shopassist/tools.py) | 7 agent tools, their JSON schemas, and `call_tool()`, the safe dispatcher the agent loop will use |
 
 ### Demo scenarios (used in tests and demos)
 
@@ -73,10 +83,36 @@ Switch to PostgreSQL by setting `DATABASE_URL=postgresql+psycopg://user:pass@loc
 4. Why BM25 here instead of embeddings? When would you switch?
 5. Why store `unit_price` on `order_items` when `products` already has a price?
 
+## Phase 2: the agent
+
+| File | What it does |
+|---|---|
+| [shopassist/agent.py](shopassist/agent.py) | **The agent loop.** Call the LLM; if it asks for tools, run them and loop; stop at a text answer or after 6 steps (then escalate to a human). Emits events for streaming and keeps a full trace |
+| [shopassist/llm.py](shopassist/llm.py) | Provider-neutral `LLMClient` interface, `GeminiClient` (function calling, retries with backoff, token counts), and `ScriptedLLM` for tests |
+| [shopassist/prompts.py](shopassist/prompts.py) | Versioned system prompt: when to use tools, confirm before actions, when to escalate, boundaries, style |
+| [shopassist/api.py](shopassist/api.py) | FastAPI: start a conversation, send messages, stream events with Server-Sent Events, view transcript + trace |
+| [shopassist/static/chat.html](shopassist/static/chat.html) | Dev chat page with a live **agent trace** panel showing each tool call and result |
+| [shopassist/cli.py](shopassist/cli.py) | Terminal chat |
+
+### Design decisions
+1. **We run the tool loop ourselves** (Gemini's automatic function calling is disabled), so we control the step limit, logging, guardrails and errors.
+2. **Step limit → human, not a guess.** If the model loops 6 times without answering, a ticket is created and the customer is told. A stuck agent never invents an answer.
+3. **Failed LLM call = rolled-back turn.** History never ends half-way through a tool exchange, so the customer can simply retry.
+4. **Confirm before acting.** The prompt makes the agent state the amount and items and wait for "yes" before refunds or cancellations. `test_multi_step_refund_flow` checks that nothing is written to the database before confirmation.
+5. **Provider-neutral.** The agent only knows `LLMClient.generate()`. Swapping to Claude or GPT means adding one class. Gemini's raw reply object is kept so its *thought signatures* are sent back unchanged (newer models require this).
+6. **History window cuts at user messages**, so we never send a tool result without its tool call (the API would reject it).
+
+### Interview questions for Phase 2
+1. Walk me through what happens, step by step, when a customer types "refund my earbuds".
+2. Why disable automatic function calling and write the loop yourself?
+3. What stops the agent from looping forever? What happens when it hits the limit?
+4. How do you test an LLM agent without calling the LLM?
+5. Why stream events (SSE) instead of returning one JSON response?
+
 ## Roadmap
 
 - [x] **Phase 1:** database, seed data, policies, tools, tests
-- [ ] **Phase 2:** agent loop with Gemini function calling, conversation memory, FastAPI `/chat` with streaming
+- [x] **Phase 2:** agent loop with Gemini function calling, conversation memory, streaming API, chat page, CLI
 - [ ] **Phase 3:** guardrails: prompt-injection defence, PII masking, approval queue, rate limits
 - [ ] **Phase 4:** evaluation: 100 simulated conversations; task success, wrong-action and unsafe-action rates
 - [ ] **Phase 5:** React chat and admin dashboard, Docker Compose, deploy, demo GIF

@@ -190,6 +190,31 @@ def initiate_refund(ctx: ToolContext, order_id: int, reason: str, item_ids: list
     return result
 
 
+def cancel_order(ctx: ToolContext, order_id: int, reason: str = "") -> dict:
+    order = _own_order(ctx, order_id)
+    if order is None:
+        return _not_found(order_id)
+    if order.status == "cancelled":
+        return _err("already_cancelled", f"Order #{order.id} is already cancelled.")
+    if order.status != "placed":
+        return _err("already_shipped", f"Order #{order.id} is already {order.status} and can no longer be "
+                    "cancelled. After delivery the customer can request a return within 10 days.")
+    order.status = "cancelled"
+    result = {"order_id": order.id, "status": "cancelled"}
+    if order.payment_method != "COD":
+        refund = Refund(order_id=order.id, item_ids=[i.id for i in order.items], amount=order.total,
+                        reason=f"Order cancelled before shipping. {reason}".strip()[:500],
+                        status="approved", created_at=ctx.now)
+        ctx.session.add(refund)
+        ctx.session.flush()
+        result.update(refund_id=refund.id, refund_amount=order.total,
+                      timeline=REFUND_TIMELINE.get(order.payment_method, "5-7 business days"))
+    else:
+        result["message"] = "Cash on Delivery order: nothing was charged, so no refund is needed."
+    ctx.session.commit()
+    return result
+
+
 def search_policy(ctx: ToolContext, query: str) -> dict:
     if not query or not query.strip():
         return _err("empty_query", "Provide a question to search the policies for.")
@@ -258,6 +283,16 @@ TOOLS: list[ToolSpec] = [
                          "description": "item_id values from get_order; omit for all returnable items"},
         }, "required": ["order_id", "reason"]},
         initiate_refund,
+    ),
+    ToolSpec(
+        "cancel_order",
+        "Cancel an order that has not shipped yet (status 'placed'). Prepaid orders are refunded in full "
+        "automatically. Only call after the customer has confirmed they want to cancel.",
+        {"type": "object", "properties": {
+            "order_id": {"type": "integer"},
+            "reason": {"type": "string"},
+        }, "required": ["order_id"]},
+        cancel_order,
     ),
     ToolSpec(
         "search_policy",

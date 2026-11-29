@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ShopAssist</title>
+<style>
+  :root { --bg:#f6f6f4; --card:#fff; --ink:#1c1c1a; --muted:#6c6c66; --line:#e2e2dc; --accent:#28536b; --me:#e6eef3; --tool:#f3f1ea; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#151514; --card:#1e1e1c; --ink:#ecece9; --muted:#9b9b95; --line:#32322e; --accent:#86b7d1; --me:#22313a; --tool:#26251f; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width:1100px; margin:0 auto; padding:20px 16px; display:grid; grid-template-columns: 1fr 380px; gap:16px; height:100vh; }
+  @media (max-width: 860px) { main { grid-template-columns:1fr; height:auto; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; display:flex; flex-direction:column; min-height:0; }
+  header { padding:12px 14px; border-bottom:1px solid var(--line); display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  h1 { font-size:16px; margin:0; flex:1; } h2 { font-size:14px; margin:0; }
+  select, input, button { font:inherit; }
+  select, input { padding:8px; border:1px solid var(--line); border-radius:7px; background:var(--bg); color:var(--ink); }
+  button { background:var(--accent); color:#fff; border:0; border-radius:7px; padding:8px 14px; cursor:pointer; }
+  @media (prefers-color-scheme: dark) { button { color:#111; } }
+  button:disabled { opacity:.5; cursor:wait; }
+  #log, #trace { flex:1; overflow:auto; padding:14px; min-height:300px; }
+  .msg { max-width:80%; padding:8px 12px; border-radius:10px; margin:6px 0; white-space:pre-wrap; }
+  .user { background:var(--me); margin-left:auto; }
+  .bot { border:1px solid var(--line); }
+  .status { color:var(--muted); font-size:13px; margin:4px 0; }
+  form { display:flex; gap:8px; padding:12px; border-top:1px solid var(--line); }
+  form input { flex:1; }
+  .ev { background:var(--tool); border-radius:7px; padding:6px 8px; margin:6px 0; font:12px/1.45 ui-monospace, monospace; white-space:pre-wrap; word-break:break-word; }
+  .ok { color:#2e7d32; } .bad { color:#c62828; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; padding:0 14px 10px; }
+  .chip { background:none; color:var(--accent); border:1px solid var(--line); padding:4px 10px; font-size:13px; }
+</style>
+</head>
+<body>
+<main>
+  <section class="card">
+    <header>
+      <h1>ShopAssist <span class="status">support chat (dev test page)</span></h1>
+      <select id="cust" aria-label="Sign in as"></select>
+      <button id="new">New chat</button>
+    </header>
+    <div id="log"></div>
+    <div class="chips" id="chips"></div>
+    <form id="f"><input id="q" placeholder="Type a message…" autocomplete="off"><button id="send">Send</button></form>
+  </section>
+  <section class="card">
+    <header><h2>Agent trace</h2><span id="stats" class="status"></span></header>
+    <div id="trace"></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let convId = null;
+const EXAMPLES = ["Where is my smartwatch?", "My earbuds stopped working, I want a refund",
+  "Can I return the speaker I bought last month?", "How long do UPI refunds take?",
+  "I want to talk to a human", "Show me order 1005"];
+
+function bubble(cls, text) { const d = document.createElement('div'); d.className = 'msg ' + cls; d.textContent = text; $('log').append(d); $('log').scrollTop = 1e9; return d; }
+function status(text) { const d = document.createElement('div'); d.className = 'status'; d.textContent = text; $('log').append(d); $('log').scrollTop = 1e9; return d; }
+function trace(html) { const d = document.createElement('div'); d.className = 'ev'; d.innerHTML = html; $('trace').append(d); $('trace').scrollTop = 1e9; }
+const esc = s => String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+
+async function newChat() {
+  const r = await fetch('/api/conversations', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({customer_id: +$('cust').value})});
+  const j = await r.json(); convId = j.conversation_id;
+  $('log').innerHTML = ''; $('trace').innerHTML = ''; $('stats').textContent = '';
+  status(`Signed in as ${j.customer_name}`);
+}
+
+async function send(text) {
+  if (!text || !convId) return;
+  bubble('user', text); $('q').value = ''; $('send').disabled = true;
+  const pending = status('Thinking…');
+  try {
+    const r = await fetch(`/api/conversations/${convId}/messages`, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({message: text})});
+    if (!r.ok) { pending.textContent = (await r.json()).detail; return; }
+    const reader = r.body.getReader(), dec = new TextDecoder(); let buf = '';
+    for (;;) {
+      const {value, done} = await reader.read(); if (done) break;
+      buf += dec.decode(value, {stream: true});
+      let i; while ((i = buf.indexOf('\n\n')) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 2);
+        if (line.startsWith('data: ')) handle(JSON.parse(line.slice(6)), pending);
+      }
+    }
+  } finally { $('send').disabled = false; $('q').focus(); }
+}
+
+function handle(e, pending) {
+  if (e.type === 'tool_call') { pending.textContent = `Using ${e.name}…`; trace(`→ <b>${esc(e.name)}</b>(${esc(JSON.stringify(e.args))})`); }
+  else if (e.type === 'tool_result') trace(`<span class="${e.ok ? 'ok' : 'bad'}">${e.ok ? '✓' : '✗'} ${esc(e.name)}</span>\n${esc(JSON.stringify(e.result, null, 1)).slice(0, 900)}`);
+  else if (e.type === 'message') { pending.remove(); bubble('bot', e.text); }
+  else if (e.type === 'error') { pending.remove(); bubble('bot', e.message); trace(`<span class="bad">error</span> ${esc(e.detail)}`); }
+  else if (e.type === 'done') $('stats').textContent = `${e.latency_ms} ms · ${e.llm_calls} LLM calls · ${e.tokens.input + e.tokens.output} tokens total`;
+}
+
+$('f').onsubmit = ev => { ev.preventDefault(); send($('q').value.trim()); };
+$('new').onclick = newChat;
+$('cust').onchange = newChat;
+EXAMPLES.forEach(x => { const b = document.createElement('button'); b.className = 'chip'; b.type = 'button'; b.textContent = x; b.onclick = () => send(x); $('chips').append(b); });
+(async () => {
+  const cs = await (await fetch('/api/customers')).json();
+  $('cust').innerHTML = cs.map(c => `<option value="${c.id}">${esc(c.name)} (#${c.id})</option>`).join('');
+  newChat();
+})();
+</script>
+</body>
+</html>
