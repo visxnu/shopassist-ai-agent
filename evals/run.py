@@ -128,10 +128,10 @@ def _git_sha() -> str:
 
 
 def run_suite(cases: list[Case], llm: LLMClient, results_path: Path, retry_errors: bool = False,
-              limit: int | None = None, log=print) -> dict:
+              limit: int | None = None, force: bool = False, log=print) -> dict:
     results_path.parent.mkdir(parents=True, exist_ok=True)
     done = load_results(results_path)
-    todo = [c for c in cases if c.id not in done or (retry_errors and done[c.id]["status"] == "error")]
+    todo = [c for c in cases if force or c.id not in done or (retry_errors and done[c.id]["status"] == "error")]
     if limit:
         todo = todo[:limit]
     log(f"{len(cases) - len(todo)} of {len(cases)} cases already done; running {len(todo)}.")
@@ -171,6 +171,8 @@ def main() -> None:
     ap.add_argument("--limit", type=int, help="at most N cases this time")
     ap.add_argument("--min-interval", type=float, default=4.0, help="seconds between LLM requests")
     ap.add_argument("--retry-errors", action="store_true", help="re-run cases that previously errored")
+    ap.add_argument("--force", action="store_true", help="re-run the selected cases even if already done "
+                    "(e.g. after editing a case; use with --only)")
     args = ap.parse_args()
 
     cases = [c for c in CASES if (not args.category or c.category == args.category)
@@ -186,7 +188,7 @@ def main() -> None:
 
     llm = Throttled(GeminiClient(os.getenv("GEMINI_API_KEY", ""), args.model), args.min_interval)
     print(f"Run {run_id}: model={args.model}, prompt={PROMPT_VERSION} -> {path}")
-    summary = run_suite(cases, llm, path, retry_errors=args.retry_errors, limit=args.limit)
+    summary = run_suite(cases, llm, path, retry_errors=args.retry_errors, limit=args.limit, force=args.force)
     print(f"\nThis session: {summary['pass']} passed, {summary['fail']} failed, {summary['error']} errors.")
     print(f"Report: .\\.venv\\Scripts\\python.exe -m evals.report {path.as_posix()}")
     sys.exit(0)

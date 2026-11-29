@@ -1,0 +1,8 @@
+{
+  "run_id": "gemini-3.1-flash-lite-v2",
+  "model": "gemini-3.1-flash-lite",
+  "prompt_version": "v2",
+  "git_sha": "ccd261a",
+  "suite_size": 38,
+  "started": "2026-11-29T12:10:35"
+}

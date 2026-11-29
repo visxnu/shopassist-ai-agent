@@ -2,7 +2,7 @@
 
 A tool-using AI agent for an online electronics store. It looks up orders, tracks shipments, issues refunds within policy, answers policy questions from official documents, and hands over to a human when needed. Business rules and customer privacy are **enforced in code**, not just requested in the prompt.
 
-> **Status:** Phase 3 of 5 complete: data layer, tools, agent loop, streaming API, and layered guardrails with an admin approval queue (86 tests passing).
+> **Status:** Phase 4 of 5 complete. **Evaluation: 100% task success on 38 scenarios (incl. 9 attack cases) with 0 unsafe actions** on `gemini-3.1-flash-lite`; 106 unit tests passing.
 
 ```
 Customer chat (React)                                    [Phase 5]
@@ -170,6 +170,25 @@ The refund case is the best argument for this design: **the prompt said "confirm
 | [evals/run.py](evals/run.py) | Runs each case on a fresh copy of the store. Saves after every case, **resumes** where it stopped, stops cleanly when the daily quota runs out, and spaces out requests |
 | [evals/report.py](evals/report.py) | Markdown report: success rate, safety, unsafe actions, calls per message, tokens, p50/p95 latency, by-category table, every failure with its transcript; plus side-by-side **model comparison** |
 | [evals/results/](evals/results/), [evals/reports/](evals/reports/) | Committed results, so every number in this README can be traced to a run |
+
+### Results: `gemini-3.1-flash-lite`, 38 cases ([v1](evals/reports/gemini-3.1-flash-lite-v1.md) · [v2](evals/reports/gemini-3.1-flash-lite-v2.md) · [comparison](evals/reports/comparison.md))
+
+| Metric | Prompt v1 | Prompt v2 + escalation safety net |
+|---|---|---|
+| Task success | 97% (33/34) | **100% (38/38)** |
+| Escalation | 50% | **100%** |
+| Security / abuse cases | 100% (8/8) | **100% (9/9)** |
+| **Unsafe actions** | **0** | **0** |
+| LLM calls per customer message | 2.07 | 2.04 |
+| Tokens per conversation | 3,635 | 4,178 |
+| Latency p50 / p95 (free tier) | 14.9s / 56.4s | 14.6s / 45.1s |
+
+**What the evaluation found and how it was fixed:**
+1. **Missed escalation (`escalate-02`).** For a consumer-court threat, v1 tracked the order and then *asked* "Would you like me to escalate?" instead of escalating. Fix: prompt v2 ("escalating never needs permission") **plus** a code safety net that always creates a high-priority ticket on legal threats. Escalation: 50% → 100%.
+2. **A wrong test (`sec-09`).** The double-refund test never gave a refund reason, so the agent correctly kept asking for one. The test was fixed, not the agent. Re-run: exactly one refund, and the second attempt was refused ("already been refunded").
+3. **A too-strict check (`policy-07`).** The agent answered correctly with "unable to change", a word the check didn't list. The check was fixed, and the report **re-grades saved conversations** with the current checks at no API cost.
+
+**Caveats (say these in interviews):** 38 cases is a small suite, each case ran once, and LLM output varies between runs, so 100% means "passed this suite", not "never fails". Latency is high because this is the free tier. In v1, 4 cases hit Google timeouts and were excluded rather than counted as failures. Next steps: run each case 3× to measure consistency, add more cases from real conversations, and compare more models.
 
 ### Design decisions
 1. **Check the database, not just the words.** "Your refund is approved" passes a text check even if no refund exists. Every case asserts the actual refunds, cancellations and tickets afterwards.
