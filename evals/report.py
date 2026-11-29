@@ -20,9 +20,11 @@ from collections import defaultdict
 from pathlib import Path
 
 from .cases import CASES
+from .checks import Outcome, evaluate
 from .run import load_results
 
 REPORTS = Path(__file__).parent / "reports"
+CASES_BY_ID = {c.id: c for c in CASES}
 
 
 def _pct(n: int, d: int) -> str:
@@ -36,8 +38,18 @@ def _p(values: list[int], q: float) -> int:
     return s[min(len(s) - 1, int(round(q * (len(s) - 1))))]
 
 
+def regrade(row: dict) -> dict:
+    """Re-check a saved conversation with the CURRENT checks (no API calls). Lets you fix a
+    too-strict check without paying to re-run the model. API-error rows stay errors."""
+    case = CASES_BY_ID.get(row["id"])
+    if case is None or row["status"] == "error":
+        return row
+    failed = evaluate(case, Outcome(**row["outcome"]))
+    return {**row, "failed": failed, "status": "pass" if not failed else "fail"}
+
+
 def summarise(path: Path) -> dict:
-    rows = list(load_results(path).values())
+    rows = [regrade(r) for r in load_results(path).values()]
     meta_path = path.parent / f"{path.stem}.meta.json"     # stem keeps dots like "gemini-3.5-flash"
     meta = json.loads(meta_path.read_text()) if meta_path.exists() else {"run_id": path.stem}
     graded = [r for r in rows if r["status"] in ("pass", "fail")]

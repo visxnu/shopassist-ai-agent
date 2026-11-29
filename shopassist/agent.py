@@ -22,7 +22,8 @@ from datetime import datetime
 from typing import Iterator
 
 from .guardrails import (ACTION_TOOLS, CONFIRMATION_REQUIRED, INJECTION_REPLY, SENSITIVE_NOTE, check_output,
-                         detect_injection, is_confirmation, mask_pii, redact_sensitive)
+                         detect_injection, detect_legal_threat, forced_escalation_note, is_confirmation, mask_pii,
+                         redact_sensitive)
 from .llm import LLMClient, LLMError, Message
 from .models import Customer
 from .prompts import PROMPT_VERSION, build_system_prompt
@@ -154,6 +155,19 @@ class Agent:
                 if issue:
                     yield guardrail(issue.kind, "replaced", original=final.content[:500])
                     final.raw, final.content = None, issue.replacement
+                # ---- must-escalate: legal threats always reach a human, even if the model didn't escalate
+                threat = detect_legal_threat(clean_text)
+                escalated = any(m.role == "tool" and m.name == "escalate_to_human" and "ticket_id" in (m.result or {})
+                                for m in conv.messages[turn_start:])
+                if threat and not escalated:
+                    ticket = call_tool(ctx, "escalate_to_human", {
+                        "reason": f"Customer mentioned legal action ({threat}). Message: {clean_text[:300]}",
+                        "priority": "high"})
+                    if "ticket_id" in ticket:
+                        yield guardrail("forced_escalation", "ticket_created", matched=threat,
+                                        ticket_id=ticket["ticket_id"])
+                        final.raw = None
+                        final.content = f"{final.content}\n\n{forced_escalation_note(ticket['ticket_id'])}"
                 text = f"{final.content}\n\n{SENSITIVE_NOTE}" if sensitive else final.content
                 yield emit({"type": "message", "text": text})
                 yield emit(self._done(t0, steps, conv))

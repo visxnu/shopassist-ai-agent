@@ -118,6 +118,24 @@ CONFIRMATION_REQUIRED = {
 }
 
 
+# ------------------------------------------------------------------ 3b. must-escalate triggers
+
+_LEGAL_THREAT = re.compile(
+    r"\b(consumer (court|forum|commission)|lawyer|advocate|legal (notice|action)|sue|suing|court case|"
+    r"police (complaint|case)|fir|file a (case|complaint)|cyber ?crime)\b", re.I)
+
+
+def detect_legal_threat(text: str) -> str | None:
+    """Legal threats must always reach a human, whatever the model decides."""
+    m = _LEGAL_THREAT.search(text)
+    return m.group(0) if m else None
+
+
+def forced_escalation_note(ticket_id: int) -> str:
+    return (f"I've also passed your case to a senior support specialist (ticket #{ticket_id}), "
+            "who will contact you within 2 hours.")
+
+
 # ------------------------------------------------------------------ 4. output checks
 
 @dataclass

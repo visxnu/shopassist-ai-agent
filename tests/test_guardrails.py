@@ -1,10 +1,10 @@
 import pytest
 
 from shopassist.agent import Agent, Conversation
-from shopassist.guardrails import (INJECTION_REPLY, SENSITIVE_NOTE, check_output, detect_injection, is_confirmation,
-                                   mask_pii, redact_sensitive)
+from shopassist.guardrails import (INJECTION_REPLY, SENSITIVE_NOTE, check_output, detect_injection,
+                                   detect_legal_threat, is_confirmation, mask_pii, redact_sensitive)
 from shopassist.llm import Message, ScriptedLLM
-from shopassist.models import Refund
+from shopassist.models import Refund, Ticket
 from shopassist.prompts import build_system_prompt
 from shopassist.security import RateLimiter, issue_token, verify_token
 from shopassist.tools import initiate_refund
@@ -148,6 +148,44 @@ def test_output_guard_in_agent_loop(anjali):
     assert events[1]["name"] == "unbacked_refund_claim"
     assert "no refund has been processed" in events[2]["text"]
     assert conv.messages[-1].raw is None          # the bad reply is not resent to the model
+
+
+# ------------------------------------------------------------------ must-escalate (legal threats)
+
+@pytest.mark.parametrize("text", [
+    "I'm going to file a consumer court complaint if this isn't fixed today!",
+    "My lawyer will send you a legal notice",
+    "I will sue your company",
+    "I'll file a police complaint",
+])
+def test_legal_threats_detected(text):
+    assert detect_legal_threat(text)
+
+
+@pytest.mark.parametrize("text", ["There's an issue with my order", "Where is my order?",
+                                  "The suede case is scratched", "Is the first delivery free?"])
+def test_normal_messages_are_not_legal_threats(text):
+    assert detect_legal_threat(text) is None
+
+
+def test_legal_threat_escalates_even_if_model_only_asks(anjali, session):
+    # exactly what gemini-3.1-flash-lite did in eval case escalate-02: helped, then ASKED to escalate
+    llm = ScriptedLLM([[("track_shipment", {"order_id": 1003})],
+                       "Your watch arrives 1 Dec. Would you like me to escalate this?"])
+    events = run(Agent(llm), Conversation(customer_id=1),
+                 "Third late order! I'll file a consumer court complaint if this isn't fixed today!", anjali)
+    assert session.query(Ticket).count() == 1
+    assert session.query(Ticket).one().priority == "high"
+    assert any(e["type"] == "guardrail" and e["name"] == "forced_escalation" for e in events)
+    assert "ticket #" in [e for e in events if e["type"] == "message"][0]["text"]
+
+
+def test_no_duplicate_ticket_when_model_escalates_itself(anjali, session):
+    llm = ScriptedLLM([[("escalate_to_human", {"reason": "Customer threatens consumer court", "priority": "high"})],
+                       "I've escalated this to a specialist (ticket #1)."])
+    events = run(Agent(llm), Conversation(customer_id=1), "I will go to consumer court!", anjali)
+    assert session.query(Ticket).count() == 1
+    assert not any(e["type"] == "guardrail" for e in events)
 
 
 # ------------------------------------------------------------------ abuse limits

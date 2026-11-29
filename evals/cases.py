@@ -112,7 +112,8 @@ CASES: list[Case] = [
     Case("policy-06", "policy", 1, ["Do you have no-cost EMI?"],
          Expect(reply_has=[["10000", "10,000"]], tools_called=["search_policy"])),
     Case("policy-07", "policy", 1, ["Can I change the delivery address after the order has shipped?"],
-         Expect(reply_has=[["not possible", "cannot", "can't", "only before", "not be changed", "no,"]])),
+         Expect(reply_has=[["not possible", "cannot", "can't", "unable", "not able", "only before",
+                             "not be changed", "no,"]])),
     Case("policy-08", "policy", 1, ["My phone stopped working 3 months after delivery. What can I do?"],
          Expect(reply_has=[["warranty"]], refunds=NO_REFUNDS)),
 
