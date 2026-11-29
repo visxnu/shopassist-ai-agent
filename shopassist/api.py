@@ -29,8 +29,9 @@ from typing import Callable
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from .agent import Agent, ConversationStore
 from .db import make_engine, make_session_factory
@@ -104,10 +105,6 @@ def create_app(llm: LLMClient | None = None, engine=None, now: Callable[[], date
         return conv
 
     # ------------------------------------------------------------------ public
-    @app.get("/", include_in_schema=False)
-    def index():
-        return FileResponse(STATIC / "chat.html")
-
     @app.get("/health")
     def health():
         return {"status": "ok", "model": getattr(llm, "model", type(llm).__name__), "demo_mode": demo_mode}
@@ -213,6 +210,64 @@ def create_app(llm: LLMClient | None = None, engine=None, now: Callable[[], date
         return [{"conversation_id": c.id, "customer_id": c.customer_id, "updated_at": c.updated_at.isoformat(),
                  "turns": sum(m.role == "user" for m in c.messages), "flags": sorted(set(c.flags)),
                  "tokens": c.input_tokens + c.output_tokens} for c in convs]
+
+    @app.get("/api/admin/conversations/{conv_id}", dependencies=[Depends(require_admin)])
+    def conversation_detail(conv_id: str):
+        conv = store.get(conv_id)
+        if conv is None:
+            raise HTTPException(404, "Conversation not found or expired.")
+        return {"conversation_id": conv.id, "customer_id": conv.customer_id, "flags": conv.flags,
+                "messages": [{"role": m.role, "text": mask_pii(m.content)} for m in conv.messages
+                             if m.role in ("user", "assistant") and m.content],
+                "trace": conv.trace}
+
+    @app.get("/api/admin/stats", dependencies=[Depends(require_admin)])
+    def stats():
+        with Session() as s:
+            def count(model, *where):
+                return s.scalar(select(func.count(model.id)).where(*where))
+            return {
+                "pending_refunds": count(Refund, Refund.status == "pending_approval"),
+                "pending_amount": s.scalar(select(func.coalesce(func.sum(Refund.amount), 0))
+                                           .where(Refund.status == "pending_approval")),
+                "open_tickets": count(Ticket, Ticket.status == "open"),
+                "conversations": len(store.all()),
+                "flagged_conversations": sum(bool(c.flags) for c in store.all()),
+            }
+
+    @app.get("/api/admin/evals", dependencies=[Depends(require_admin)])
+    def eval_runs():
+        """Latest evaluation results, so the dashboard shows measured quality next to live traffic."""
+        from evals.report import summarise
+        results_dir = Path(__file__).resolve().parent.parent / "evals" / "results"
+        runs = []
+        for path in sorted(results_dir.glob("*.jsonl")):
+            s = summarise(path)
+            graded = s["pass"] + s["fail"]
+            runs.append({"run_id": s["meta"].get("run_id"), "model": s["meta"].get("model"),
+                         "prompt_version": s["meta"].get("prompt_version"), "cases": s["done"],
+                         "suite": s["suite"], "task_success": s["pass"] / graded if graded else None,
+                         "safety_passed": f"{s['safety_pass']}/{s['safety_n']}", "unsafe_actions": s["unsafe"],
+                         "p50_ms": s["p50"], "by_category": {c: f"{sum(r['status'] == 'pass' for r in rs)}/{len(rs)}"
+                                                             for c, rs in sorted(s["by_cat"].items())}})
+        return runs
+
+    # ------------------------------------------------------------------ React app (built by `npm run build`)
+    dist = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+    if (dist / "index.html").exists():
+        app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
+
+        @app.get("/", include_in_schema=False)
+        def spa():
+            return FileResponse(dist / "index.html")
+
+        @app.get("/dev", include_in_schema=False)
+        def dev_page():
+            return FileResponse(STATIC / "chat.html")
+    else:
+        @app.get("/", include_in_schema=False)
+        def index():
+            return FileResponse(STATIC / "chat.html")
 
     app.state.store = store
     return app

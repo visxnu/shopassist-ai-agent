@@ -7,6 +7,7 @@ on:
 
 jobs:
   test:
+    name: Python tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -16,3 +17,60 @@ jobs:
           cache: pip
       - run: pip install -r requirements-dev.txt
       - run: pytest -q
+
+  frontend:
+    name: React build (type check)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+
+  docker:
+    name: Docker image smoke test
+    needs: [test, frontend]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker build -t shopassist .
+      - name: Run container (SQLite) and check endpoints
+        run: |
+          docker run -d --name app -p 8000:8000 \
+            -e GEMINI_API_KEY=ci-dummy-key -e ADMIN_API_KEY=ci-admin shopassist
+          for i in $(seq 1 30); do curl -sf localhost:8000/health && break; sleep 2; done
+          curl -sf localhost:8000/health | grep -q '"status":"ok"'
+          curl -sf localhost:8000/ | grep -q '<div id="root">'
+          curl -sf localhost:8000/api/demo/customers | grep -q 'Anjali Menon'
+          curl -sf -H 'X-Admin-Key: ci-admin' localhost:8000/api/admin/evals | grep -q 'gemini'
+      - if: failure()
+        run: docker logs app
+
+  compose:
+    name: docker compose + PostgreSQL smoke test
+    needs: [test, frontend]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: printf 'GEMINI_API_KEY=ci-dummy-key\nADMIN_API_KEY=ci-admin\n' > .env
+      - run: docker compose up -d --build
+      - name: Check the app works on PostgreSQL
+        run: |
+          for i in $(seq 1 40); do curl -sf localhost:8000/health && break; sleep 2; done
+          curl -sf localhost:8000/api/demo/customers | grep -q 'Anjali Menon'
+          TOKEN=$(curl -sf -X POST localhost:8000/api/demo/login -H 'Content-Type: application/json' \
+                  -d '{"customer_id": 1}' | python3 -c 'import sys, json; print(json.load(sys.stdin)["token"])')
+          curl -sf -X POST localhost:8000/api/conversations -H "Authorization: Bearer $TOKEN" | grep -q conversation_id
+          curl -sf -H 'X-Admin-Key: ci-admin' localhost:8000/api/admin/stats | grep -q pending_refunds
+          docker compose restart app
+          for i in $(seq 1 40); do curl -sf localhost:8000/health && break; sleep 2; done
+          docker compose logs app | grep -q 'existing data kept'
+      - if: failure()
+        run: docker compose logs

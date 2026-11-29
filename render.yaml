@@ -1,0 +1,20 @@
+# One-click deploy on Render (https://render.com): New + > Blueprint > pick this repo.
+# Free plan: the service sleeps when idle and its disk is temporary, so the demo
+# store is re-seeded on each start (fine for a portfolio demo).
+services:
+  - type: web
+    name: shopassist
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: GEMINI_API_KEY
+        sync: false            # you paste it in the Render dashboard; never committed
+      - key: GEMINI_MODEL
+        value: gemini-3.1-flash-lite
+      - key: ADMIN_API_KEY
+        generateValue: true    # Render creates a random admin key; find it under Environment
+      - key: SECRET_KEY
+        generateValue: true
+      - key: DEMO_MODE
+        value: "1"

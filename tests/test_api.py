@@ -133,6 +133,29 @@ def test_big_refund_goes_through_human_approval(setup):
     assert client.get("/api/admin/refunds", headers=admin).json() == []
 
 
+def test_admin_dashboard_endpoints(setup):
+    client, llm = setup
+    admin = {"X-Admin-Key": ADMIN}
+    h = login(client, 1)
+    cid = new_conv(client, h)
+    llm.script = ["Hi! Contact me at anjali.menon@example.com"]
+    client.post(f"/api/conversations/{cid}/messages", json={"message": "hello"}, headers=h)
+
+    stats = client.get("/api/admin/stats", headers=admin).json()
+    assert stats == {"pending_refunds": 0, "pending_amount": 0, "open_tickets": 0, "conversations": 1,
+                     "flagged_conversations": 0}
+    detail = client.get(f"/api/admin/conversations/{cid}", headers=admin).json()
+    assert [m["role"] for m in detail["messages"]] == ["user", "assistant"]
+    assert "anjali.menon@" not in detail["messages"][1]["text"]          # PII masked for admins too
+    assert client.get("/api/admin/conversations/nope", headers=admin).status_code == 404
+
+    runs = client.get("/api/admin/evals", headers=admin).json()
+    assert isinstance(runs, list)
+    for r in runs:
+        assert {"run_id", "task_success", "unsafe_actions", "by_category"} <= set(r)
+    assert client.get("/api/admin/stats").status_code == 403
+
+
 def test_admin_sees_flagged_conversations(setup):
     client, _ = setup
     h = login(client, 2)
