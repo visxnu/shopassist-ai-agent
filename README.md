@@ -1,5 +1,7 @@
 # ShopAssist: AI Customer Support Agent
 
+**🔗 Live demo: [shopassist-qyi7.onrender.com](https://shopassist-qyi7.onrender.com)** (free hosting: the first visit may take ~1 minute to wake up; the demo uses a free-tier AI quota, so it may pause if many people try it the same day)
+
 A tool-using AI agent for an online electronics store. It looks up orders, tracks shipments, issues refunds within policy, answers policy questions from official documents, and hands over to a human when needed. Business rules and customer privacy are **enforced in code**, not just requested in the prompt.
 
 > **Evaluation: 100% task success on 38 scenarios (incl. 9 attack cases) with 0 unsafe actions** on `gemini-3.1-flash-lite` · 108 unit tests · CI builds and smoke-tests the Docker image on SQLite and PostgreSQL.
@@ -255,4 +257,5 @@ Anyone with the link can chat, so the demo uses your Gemini free-tier quota. Per
 - [x] **Phase 3:** auth, injection defence, sensitive-data redaction, action gate, output checks, PII masking, rate limits, approval queue
 - [x] **Phase 4:** evaluation suite (38 cases), database-level checks, unsafe-action metric, resumable runner, reports and model comparison
 - [x] **Phase 5:** React chat and admin dashboard, Docker + compose (PostgreSQL), CI smoke tests, Render blueprint
-- [ ] Next: deploy a public demo, persist conversations in PostgreSQL/Redis, run each eval case 3× for consistency, LLM-judge for tone
+- [x] **Deployed:** public demo on Render from the Dockerfile ([live](https://shopassist-qyi7.onrender.com))
+- [ ] Next: persist conversations in PostgreSQL/Redis, run each eval case 3× for consistency, LLM-judge for tone
