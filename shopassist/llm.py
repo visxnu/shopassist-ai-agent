@@ -50,19 +50,33 @@ class LLMError(RuntimeError):
 
 # --------------------------------------------------------------------------- Gemini
 
+def should_retry(exc: Exception) -> bool:
+    """Retry brief overloads (500/503/504) and per-minute rate limits.
+    Never retry a used-up DAILY quota: it can't succeed and only wastes time."""
+    code = getattr(exc, "code", None)
+    if code in (500, 503, 504):
+        return True
+    if code == 429:
+        text = str(exc).lower()
+        return "per day" not in text and "perday" not in text
+    return False
+
+
 class GeminiClient:
     """Google Gemini via the google-genai SDK, with automatic function calling DISABLED:
     we run the tool loop ourselves so we can enforce limits, log every step and apply guardrails."""
 
-    RETRIES = 3
+    RETRIES = 2     # every attempt counts against the quota, so retry once at most
 
-    def __init__(self, api_key: str, model: str = "gemini-2.5-flash", temperature: float = 0.2):
+    def __init__(self, api_key: str, model: str = "gemini-3.5-flash", temperature: float = 0.2,
+                 timeout_s: int = 30):
         from google import genai
         from google.genai import types
 
         if not api_key:
             raise LLMError("GEMINI_API_KEY is not set. Copy .env.example to .env and add your key.")
-        self._client = genai.Client(api_key=api_key)
+        # Always set a timeout: an overloaded model must fail fast, never hang the customer's chat.
+        self._client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=timeout_s * 1000))
         self._t = types
         self.model = model
         self.temperature = temperature
@@ -115,10 +129,9 @@ class GeminiClient:
                     model=self.model, contents=self._contents(messages), config=config)
                 break
             except (errors.ServerError, errors.ClientError) as exc:
-                retryable = getattr(exc, "code", None) in (429, 500, 503)
-                if not retryable or attempt == self.RETRIES - 1:
+                if not should_retry(exc) or attempt == self.RETRIES - 1:
                     raise LLMError(f"Gemini API error: {exc}") from exc
-                time.sleep(2 ** attempt)        # 1s, 2s backoff on rate limits / overload
+                time.sleep(2 ** attempt)        # short backoff before the single retry
 
         candidate = resp.candidates[0] if resp.candidates else None
         content = candidate.content if candidate else None

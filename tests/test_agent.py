@@ -99,6 +99,47 @@ def test_cancel_unshipped_order(rahul, session):
     assert cancel_order(rahul, 1005)["error"] == "already_shipped"
 
 
+# --------------------------------------------------------------- Gemini retry rules (no network)
+
+def _api_error(code, message):
+    from google.genai import errors
+    cls = errors.ServerError if code >= 500 else errors.ClientError
+    return cls(code, {"error": {"code": code, "message": message, "status": "X"}})
+
+
+def test_retry_rules():
+    from shopassist.llm import should_retry
+    assert should_retry(_api_error(504, "Deadline expired"))
+    assert should_retry(_api_error(503, "overloaded"))
+    assert should_retry(_api_error(429, "Generate content requests per minute limit exceeded"))
+    assert not should_retry(_api_error(429, "Generate content requests per day limit exceeded on Free Tier"))
+    assert not should_retry(_api_error(400, "bad request"))
+    assert not should_retry(_api_error(404, "model not found"))
+
+
+def test_gemini_client_gives_up_after_one_retry(monkeypatch):
+    import pytest
+    g = GeminiClient(api_key="test-key-not-used")
+    calls = []
+
+    def boom(**kw):
+        calls.append(1)
+        raise _api_error(504, "Deadline expired")
+
+    monkeypatch.setattr(g._client.models, "generate_content", boom)
+    monkeypatch.setattr("shopassist.llm.time.sleep", lambda s: None)
+    with pytest.raises(LLMError):
+        g.generate("sys", [Message("user", "hi")], TOOLS)
+    assert len(calls) == 2
+
+    calls.clear()
+    monkeypatch.setattr(g._client.models, "generate_content",
+                        lambda **kw: calls.append(1) or (_ for _ in ()).throw(_api_error(429, "requests per day")))
+    with pytest.raises(LLMError):
+        g.generate("sys", [Message("user", "hi")], TOOLS)
+    assert len(calls) == 1          # daily quota: no pointless retry
+
+
 # --------------------------------------------------------------- Gemini message conversion (no network)
 
 def test_gemini_conversion_groups_tool_results_and_reuses_raw():

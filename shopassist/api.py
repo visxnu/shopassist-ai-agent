@@ -55,7 +55,7 @@ def _sse(event: dict) -> str:
 def create_app(llm: LLMClient | None = None, engine=None,
                now: Callable[[], datetime] = datetime.now) -> FastAPI:
     if llm is None:
-        llm = GeminiClient(os.getenv("GEMINI_API_KEY", ""), os.getenv("GEMINI_MODEL", "gemini-2.5-flash"))
+        llm = GeminiClient(os.getenv("GEMINI_API_KEY", ""), os.getenv("GEMINI_MODEL", "gemini-3.5-flash"))
     engine = engine or make_engine()
     Session = make_session_factory(engine)
     agent = Agent(llm)

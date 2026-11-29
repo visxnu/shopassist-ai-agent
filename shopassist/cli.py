@@ -21,7 +21,7 @@ def main() -> None:
     ap.add_argument("--quiet", action="store_true", help="hide tool calls")
     args = ap.parse_args()
 
-    llm = GeminiClient(os.getenv("GEMINI_API_KEY", ""), os.getenv("GEMINI_MODEL", "gemini-2.5-flash"))
+    llm = GeminiClient(os.getenv("GEMINI_API_KEY", ""), os.getenv("GEMINI_MODEL", "gemini-3.5-flash"))
     agent = Agent(llm)
     conv = Conversation(customer_id=args.customer)
     Session = make_session_factory(make_engine())
