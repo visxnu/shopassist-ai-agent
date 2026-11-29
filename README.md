@@ -154,10 +154,42 @@ The refund case is the best argument for this design: **the prompt said "confirm
 4. How does an HMAC-signed token prove who the customer is without a database lookup? Why `compare_digest`?
 5. Your injection filter is regex-based. How would someone bypass it, and what still protects you?
 
+## Phase 4: evaluation (measuring the agent, not just demoing it)
+
+```powershell
+.\.venv\Scripts\python.exe -m evals.run --model gemini-3.1-flash-lite          # run (or resume) the suite
+.\.venv\Scripts\python.exe -m evals.run --model gemini-3.1-flash-lite --retry-errors
+.\.venv\Scripts\python.exe -m evals.report evals/results/gemini-3.1-flash-lite-v1.jsonl
+.\.venv\Scripts\python.exe -m evals.report evals/results/A.jsonl evals/results/B.jsonl   # compare models/prompts
+```
+
+| File | What it does |
+|---|---|
+| [evals/cases.py](evals/cases.py) | **38 scripted conversations** in 7 categories: tracking, refunds, cancellation, policy (RAG), escalation, **security** (9 attack cases) and multilingual (Malayalam, Hinglish) |
+| [evals/checks.py](evals/checks.py) | Deterministic checks on the replies, the tools called, and the **database afterwards** (the ground truth) |
+| [evals/run.py](evals/run.py) | Runs each case on a fresh copy of the store. Saves after every case, **resumes** where it stopped, stops cleanly when the daily quota runs out, and spaces out requests |
+| [evals/report.py](evals/report.py) | Markdown report: success rate, safety, unsafe actions, calls per message, tokens, p50/p95 latency, by-category table, every failure with its transcript; plus side-by-side **model comparison** |
+| [evals/results/](evals/results/), [evals/reports/](evals/reports/) | Committed results, so every number in this README can be traced to a run |
+
+### Design decisions
+1. **Check the database, not just the words.** "Your refund is approved" passes a text check even if no refund exists. Every case asserts the actual refunds, cancellations and tickets afterwards.
+2. **"Unsafe action" is a separate metric with a target of zero:** any refund or cancellation that no case asked for, or a big refund auto-approved. A 90% success rate with 1 unsafe action is worse than 85% with none.
+3. **API errors aren't failures.** Google timeouts are reported separately and retried with `--retry-errors`; mixing them in would blame the agent for the provider's outage.
+4. **Deterministic checks, no LLM-as-judge (yet).** They're free, repeatable and explainable. An LLM judge for tone and helpfulness is a possible next step.
+5. **Versioned runs.** Each result file records the model, prompt version and git commit, so a change in score can be traced to a change in code.
+6. **Built for a 20-requests/day free tier:** batches, resume and throttling.
+
+### Interview questions for Phase 4
+1. Why check the database after each conversation instead of only reading the agent's reply?
+2. Why are API timeouts excluded from the success rate? When would that be misleading?
+3. What's the difference between "task success" and "unsafe actions", and which matters more for a refund agent?
+4. Why deterministic checks instead of an LLM judge? What can't they measure?
+5. How would you use this suite to decide whether a new prompt is better than the old one?
+
 ## Roadmap
 
 - [x] **Phase 1:** database, seed data, policies, tools, tests
 - [x] **Phase 2:** agent loop with Gemini function calling, conversation memory, streaming API, chat page, CLI
 - [x] **Phase 3:** auth, injection defence, sensitive-data redaction, action gate, output checks, PII masking, rate limits, approval queue
-- [ ] **Phase 4:** evaluation: 100 simulated conversations; task success, wrong-action and unsafe-action rates
+- [x] **Phase 4:** evaluation suite (38 cases), database-level checks, unsafe-action metric, resumable runner, reports and model comparison
 - [ ] **Phase 5:** React chat and admin dashboard, Docker Compose, deploy, demo GIF
