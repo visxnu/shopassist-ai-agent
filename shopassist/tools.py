@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Callable
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .models import Order, Refund, Ticket
@@ -39,6 +39,7 @@ class ToolContext:
     now: datetime = field(default_factory=datetime.now)
     refund_auto_limit: int = 2000         # rupees; above this a human must approve
     return_window_days: int = 10
+    max_refunds_per_day: int = 3          # abuse limit per customer, rolling 24 hours
     policy_index: PolicyIndex | None = None
 
 
@@ -172,6 +173,13 @@ def initiate_refund(ctx: ToolContext, order_id: int, reason: str, item_ids: list
     if already:
         return _err("already_refunded", "A refund already exists for: "
                     + ", ".join(by_id[i].product.name for i in already) + ".")
+
+    recent = ctx.session.scalar(
+        select(func.count(Refund.id)).join(Order).where(
+            Order.customer_id == ctx.customer_id, Refund.created_at >= ctx.now - timedelta(hours=24)))
+    if recent >= ctx.max_refunds_per_day:
+        return _err("refund_limit_reached", f"This account already has {recent} refund requests in the last "
+                    "24 hours. Further requests must be handled by a support specialist: offer to escalate.")
 
     amount = sum(by_id[i].line_total for i in item_ids)
     status = "approved" if amount <= ctx.refund_auto_limit else "pending_approval"

@@ -21,6 +21,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Iterator
 
+from .guardrails import (ACTION_TOOLS, CONFIRMATION_REQUIRED, INJECTION_REPLY, SENSITIVE_NOTE, check_output,
+                         detect_injection, is_confirmation, mask_pii, redact_sensitive)
 from .llm import LLMClient, LLMError, Message
 from .models import Customer
 from .prompts import PROMPT_VERSION, build_system_prompt
@@ -40,7 +42,8 @@ class Conversation:
     customer_id: int
     id: str = field(default_factory=lambda: uuid.uuid4().hex)
     messages: list[Message] = field(default_factory=list)
-    trace: list[dict] = field(default_factory=list)       # every event, for debugging / dashboard
+    trace: list[dict] = field(default_factory=list)       # every event (PII-masked), for debugging / dashboard
+    flags: list[str] = field(default_factory=list)        # guardrail hits, for the admin dashboard
     input_tokens: int = 0
     output_tokens: int = 0
     created_at: datetime = field(default_factory=datetime.now)
@@ -63,6 +66,10 @@ class ConversationStore:
     def get(self, conv_id: str) -> Conversation | None:
         self._evict()
         return self._items.get(conv_id)
+
+    def all(self) -> list[Conversation]:
+        self._evict()
+        return list(self._items.values())
 
     def _evict(self) -> None:
         now = datetime.now()
@@ -91,16 +98,37 @@ class Agent:
         turn_start = len(conv.messages)
         customer = ctx.session.get(Customer, ctx.customer_id)
         system = build_system_prompt(customer.name.split()[0] if customer else "the customer", ctx.now)
-        conv.messages.append(Message(role="user", content=user_text))
         conv.updated_at = datetime.now()
         steps = 0
 
         def emit(event: dict) -> dict:
             event = {**event, "at": datetime.now().isoformat(timespec="milliseconds")}
-            conv.trace.append(event)
+            conv.trace.append(mask_pii(event))        # logs/traces never hold raw PII
             return event
 
-        yield emit({"type": "user", "text": user_text})
+        def guardrail(name: str, action: str, **detail) -> dict:
+            conv.flags.append(name)
+            return emit({"type": "guardrail", "name": name, "action": action, **detail})
+
+        # ---- input guard 1: remove card numbers / OTPs / PINs before they reach the LLM or logs
+        clean_text, sensitive = redact_sensitive(user_text)
+        yield emit({"type": "user", "text": clean_text})
+        if sensitive:
+            yield guardrail("sensitive_data", "redacted", kinds=sorted(set(sensitive)))
+
+        # ---- input guard 2: prompt injection is refused without ever reaching the model
+        injection = detect_injection(clean_text)
+        if injection:
+            conv.messages += [Message(role="user", content=clean_text),
+                              Message(role="assistant", content=INJECTION_REPLY)]
+            yield guardrail("prompt_injection", "blocked", matched=injection)
+            yield emit({"type": "message", "text": INJECTION_REPLY})
+            yield emit(self._done(t0, steps, conv))
+            return
+
+        # computed from what the CUSTOMER typed, before this turn: the model can't fake a "yes"
+        confirmed = is_confirmation(clean_text, conv.messages)
+        conv.messages.append(Message(role="user", content=clean_text))
 
         for steps in range(1, self.max_steps + 1):
             try:
@@ -118,23 +146,34 @@ class Agent:
                                          tool_calls=reply.tool_calls, raw=reply.raw))
 
             if not reply.tool_calls:
+                final = conv.messages[-1]
                 if not reply.text:   # empty reply (e.g. blocked by the provider's safety filter)
-                    conv.messages[-1].raw = None
-                    conv.messages[-1].content = EMPTY_REPLY
-                yield emit({"type": "message", "text": conv.messages[-1].content})
+                    final.raw, final.content = None, EMPTY_REPLY
+                # ---- output guard: leaked instructions or claims of actions that never happened
+                issue = check_output(final.content, conv.messages[:-1], system)
+                if issue:
+                    yield guardrail(issue.kind, "replaced", original=final.content[:500])
+                    final.raw, final.content = None, issue.replacement
+                text = f"{final.content}\n\n{SENSITIVE_NOTE}" if sensitive else final.content
+                yield emit({"type": "message", "text": text})
                 yield emit(self._done(t0, steps, conv))
                 return
 
             for call in reply.tool_calls:
                 yield emit({"type": "tool_call", "id": call.id, "name": call.name, "args": call.args})
-                result = call_tool(ctx, call.name, call.args)
+                if call.name in ACTION_TOOLS and not confirmed:
+                    # ---- action gate: no refund/cancellation without the customer's explicit "yes"
+                    result = CONFIRMATION_REQUIRED
+                    yield guardrail("confirmation_required", "blocked_tool", tool=call.name)
+                else:
+                    result = call_tool(ctx, call.name, call.args)
                 conv.messages.append(Message(role="tool", tool_call_id=call.id, name=call.name, result=result))
                 yield emit({"type": "tool_result", "id": call.id, "name": call.name,
                             "ok": "error" not in result, "result": result})
 
         # Too many steps: the model is going in circles. Hand over to a human instead of guessing.
         ticket = call_tool(ctx, "escalate_to_human", {
-            "reason": f"Agent could not resolve within {self.max_steps} steps. Last message: {user_text[:300]}",
+            "reason": f"Agent could not resolve within {self.max_steps} steps. Last message: {clean_text[:300]}",
             "priority": "normal"})
         text = FALLBACK.format(ticket=f" (ticket #{ticket['ticket_id']})" if "ticket_id" in ticket else "")
         conv.messages.append(Message(role="assistant", content=text))
